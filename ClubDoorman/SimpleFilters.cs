@@ -1,8 +1,9 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace ClubDoorman;
 
-public static class SimpleFilters
+public static partial class SimpleFilters
 {
     private static readonly string[] StopWords = File.ReadAllLines("data/stop-words.txt");
     private static readonly string[] HelloWordsStop = ["привет", "hi", "hello", "hola", "yo", "الو", "سلام"];
@@ -12,6 +13,12 @@ public static class SimpleFilters
     public static bool HasEmDash(string message) => message.Contains('\u2014');
 
     public static bool HasGuillemets(string message) => message.AsSpan().ContainsAny('«', '»');
+
+    public static bool HasBotOrInviteLink(string text) => BotOrInviteLink().IsMatch(text);
+
+    // A bot username always ends in "bot"; t.me/+ is a private group invite
+    [GeneratedRegex(@"(?:@|t\.me/)[a-z0-9_]+bot\b|t\.me/\+", RegexOptions.IgnoreCase)]
+    private static partial Regex BotOrInviteLink();
 
     public static bool HasStopWords(string message) =>
         StopWords.Any(sw => message.Contains(sw, StringComparison.InvariantCultureIgnoreCase));

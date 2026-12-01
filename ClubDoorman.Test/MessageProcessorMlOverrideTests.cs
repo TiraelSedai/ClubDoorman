@@ -780,6 +780,73 @@ public sealed class MessageProcessorMlOverrideTests
         }
     }
 
+    [TestCase(PaidChat, "ДЄТСКОЕ ТУТ — @lofelo5033bot")]
+    [TestCase(PaidChat, "Больше тут t.me/+AbCdEf123")]
+    [TestCase(FreeChat, "ДЄТСКОЕ ТУТ — @lofelo5033bot")]
+    public async Task StickerFromPackWithBotOrGroupLink_WrongCaptchaAnswer_DeletesAndReports(long chatId, string title)
+    {
+        await using var fixture = await Fixture.Create(score: -1f, llmProbability: 0.0, llmAvailable: true, stickerSetTitle: title);
+
+        await fixture.CheckStickerUpdate(chatId, captchaAnswer: false);
+
+        var reports = fixture.Requests.Where(x => x.Method == "sendMessage" && RequestChatId(x) == AdminChat).Select(RequestText).ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Requests.Select(x => x.Method), Does.Contain("restrictChatMember"));
+            Assert.That(fixture.DeletedMessageIds(), Does.Contain(StickerMessageId));
+            if (chatId == PaidChat)
+                Assert.That(
+                    reports,
+                    Has.One.Contains(
+                        $"В заголовке стикерпака есть ссылка на бота или группу, пользователь не подтвердил что он не бот: {title}"
+                    )
+                );
+            else
+                Assert.That(reports, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task StickerFromPackWithBotLink_RightCaptchaAnswer_KeepsMessageWithoutReport()
+    {
+        await using var fixture = await Fixture.Create(
+            score: -1f,
+            llmProbability: 0.0,
+            llmAvailable: true,
+            stickerSetTitle: "Любимый @ahahastya :: @fStikBot"
+        );
+
+        await fixture.CheckStickerUpdate(PaidChat, captchaAnswer: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.DeletedMessageIds(), Does.Not.Contain(StickerMessageId));
+            Assert.That(fixture.Requests.Select(x => x.Method), Does.Not.Contain("restrictChatMember"));
+            Assert.That(fixture.Requests.Select(x => x.Method), Does.Not.Contain("forwardMessage"));
+            Assert.That(fixture.Requests.Count(x => x.Method == "sendMessage"), Is.EqualTo(1), "only the captcha");
+        }
+    }
+
+    [Test]
+    public async Task StickerFromPackWithoutLinks_IsNotChallenged()
+    {
+        await using var fixture = await Fixture.Create(score: -1f, llmProbability: 0.0, llmAvailable: true, stickerSetTitle: "Котики");
+
+        await fixture.CheckStickerUpdate(PaidChat, captchaAnswer: null);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Requests.Select(x => x.Method), Does.Contain("getStickerSet"));
+            Assert.That(fixture.DeletedMessageIds(), Does.Not.Contain(StickerMessageId));
+            Assert.That(
+                fixture.Requests.Where(x => x.Method == "sendMessage").Select(RequestText),
+                Has.None.Contains("Докажите что вы не бот")
+            );
+        }
+    }
+
+    private const int StickerMessageId = 128;
+
     private static long RequestChatId((string Method, string Body) request)
     {
         using var body = JsonDocument.Parse(request.Body);
@@ -873,7 +940,8 @@ public sealed class MessageProcessorMlOverrideTests
             bool modelsEnabled = true,
             bool failForwardAfterDeletion = false,
             bool? predictedSpam = null,
-            string? forwardError = null
+            string? forwardError = null,
+            string? stickerSetTitle = null
         )
         {
             var values = new Dictionary<string, string?>
@@ -923,6 +991,20 @@ public sealed class MessageProcessorMlOverrideTests
                             response.StatusCode = HttpStatusCode.BadRequest;
                             return response;
                         }
+                        if (method == "getStickerSet")
+                            return JsonResponse(
+                                new
+                                {
+                                    ok = true,
+                                    result = new
+                                    {
+                                        name = "test_pack",
+                                        title = stickerSetTitle,
+                                        sticker_type = "regular",
+                                        stickers = Array.Empty<object>(),
+                                    },
+                                }
+                            );
                         return TelegramResponse(method);
                     }
                 )
@@ -1115,6 +1197,93 @@ public sealed class MessageProcessorMlOverrideTests
                 );
         }
 
+        /// <param name="captchaAnswer">Which captcha button to press; null when no captcha is expected.</param>
+        public async Task CheckStickerUpdate(long chatId, bool? captchaAnswer)
+        {
+            await _services.GetRequiredService<HybridCache>().SetAsync($"user:banned:{_user.Id}", false);
+            var processor = _services.GetRequiredService<MessageProcessor>();
+            var chat = new Chat
+            {
+                Id = chatId,
+                Title = chatId == PaidChat ? "Paid" : "Free",
+                Type = ChatType.Supergroup,
+            };
+            var handling = processor.HandleUpdate(
+                new Update
+                {
+                    Message = new Message
+                    {
+                        Id = StickerMessageId,
+                        From = _user,
+                        Chat = chat,
+                        Sticker = new Sticker
+                        {
+                            FileId = "sticker-file",
+                            FileUniqueId = "sticker-unique",
+                            Type = StickerType.Regular,
+                            Width = 512,
+                            Height = 512,
+                            SetName = "test_pack",
+                        },
+                    },
+                },
+                CancellationToken.None
+            );
+            if (captchaAnswer is not { } answerCorrectly)
+            {
+                await handling.WaitAsync(TimeSpan.FromSeconds(10));
+                return;
+            }
+
+            var captcha = await WaitForCaptcha().WaitAsync(TimeSpan.FromSeconds(10));
+            using var body = JsonDocument.Parse(captcha.Body);
+            var text = body.RootElement.GetProperty("text").GetString()!;
+            var correct = Captcha.CaptchaList.FindIndex(x => text.Contains($"на которой {x.Description},", StringComparison.Ordinal));
+            var button = body
+                .RootElement.GetProperty("reply_markup")
+                .GetProperty("inline_keyboard")
+                .EnumerateArray()
+                .SelectMany(row => row.EnumerateArray())
+                .Select(x => x.GetProperty("callback_data").GetString()!)
+                .First(data => CaptchaManager.ParseCaptchaCallback(data)!.Value.Chosen == correct == answerCorrectly);
+            await processor.HandleUpdate(
+                new Update
+                {
+                    CallbackQuery = new CallbackQuery
+                    {
+                        Id = "captcha-answer",
+                        From = _user,
+                        ChatInstance = "chat-instance",
+                        Data = button,
+                        Message = new Message { Id = 124, Chat = chat },
+                    },
+                },
+                CancellationToken.None
+            );
+            await handling.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        private async Task<(string Method, string Body)> WaitForCaptcha()
+        {
+            while (true)
+            {
+                var captcha = Requests.FirstOrDefault(x => x.Method == "sendMessage" && x.Body.Contains("inline_keyboard"));
+                if (captcha.Body != null)
+                    return captcha;
+                await Task.Delay(10);
+            }
+        }
+
+        public IEnumerable<int> DeletedMessageIds() =>
+            Requests
+                .Where(x => x.Method == "deleteMessage")
+                .Select(x =>
+                {
+                    using var body = JsonDocument.Parse(x.Body);
+                    return body.RootElement.GetProperty("message_id").GetInt32();
+                })
+                .ToArray();
+
         public async Task CheckPoll(bool edited)
         {
             await _services.GetRequiredService<HybridCache>().SetAsync($"user:banned:{_user.Id}", false);
@@ -1286,7 +1455,7 @@ public sealed class MessageProcessorMlOverrideTests
                         },
                     }
                 ),
-                "deleteMessage" or "restrictChatMember" => JsonResponse(new { ok = true, result = true }),
+                "deleteMessage" or "restrictChatMember" or "answerCallbackQuery" => JsonResponse(new { ok = true, result = true }),
                 _ => throw new InvalidOperationException($"Unexpected Telegram request: {method}"),
             };
 

@@ -32,9 +32,13 @@ internal sealed record AdminForwardFallbackMessage(
 
 internal class MessageProcessor
 {
-    private static readonly TimeSpan EmojiOnlyCheckWait = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan InChatCaptchaWait = TimeSpan.FromSeconds(30);
     private const string EmojiOnlyCheckPrompt = "Антиспам, у вас одни эмоджи в сообщении. Докажите что вы не бот.";
     private const string EmojiOnlyTimeoutReason = "В сообщении только эмоджи, пользователь не подтвердил что он не бот";
+    private const string StickerSetLinkCheckPrompt =
+        "Антиспам, в названии вашего стикерпака ссылка на бота или группу. Докажите что вы не бот.";
+    private const string StickerSetLinkTimeoutReason =
+        "В заголовке стикерпака есть ссылка на бота или группу, пользователь не подтвердил что он не бот";
     private const string RareTypographyNote =
         "99% людей не пользуются этой типографикой, возможно текст был сгенерирован LLM, или это цитата из печатного/журналистского издания";
 
@@ -383,6 +387,21 @@ internal class MessageProcessor
         if (string.IsNullOrWhiteSpace(text))
         {
             _logger.LogDebug("Empty text/caption");
+            // Spam packs advertise in the pack title, but sticker-maker bots sign legit packs the same way
+            if (
+                message.Sticker?.SetName is { } stickerSetName
+                && await GetStickerSetTitle(stickerSetName, stoppingToken) is { } stickerSetTitle
+                && SimpleFilters.HasBotOrInviteLink(stickerSetTitle)
+            )
+            {
+                _logger.LogDebug("StickerSetLink");
+                return await ChallengeOrDelete(
+                    message,
+                    StickerSetLinkCheckPrompt,
+                    $"{StickerSetLinkTimeoutReason}: {stickerSetTitle}",
+                    stoppingToken
+                );
+            }
             if (message.Photo != null && _config.LlmEnabled(chat.Id))
             {
                 var spamCheck = await _aiChecks.GetSpamProbability(message);
@@ -467,7 +486,7 @@ internal class MessageProcessor
         if (!_config.EmojiCheckDisabledChats.Contains(chat.Id) && SimpleFilters.HasOnlyEmojis(rawText))
         {
             _logger.LogDebug("EmojiOnlyMessage");
-            return await HandleEmojiOnlyMessage(message, stoppingToken);
+            return await ChallengeOrDelete(message, EmojiOnlyCheckPrompt, EmojiOnlyTimeoutReason, stoppingToken);
         }
 
         if (!_config.EmojiCheckDisabledChats.Contains(chat.Id) && SimpleFilters.TooManyEmojis(text))
@@ -781,24 +800,37 @@ internal class MessageProcessor
         return false;
     }
 
-    private async Task<CheckResult> HandleEmojiOnlyMessage(Message message, CancellationToken stoppingToken)
+    private async Task<CheckResult> ChallengeOrDelete(Message message, string prompt, string timeoutReason, CancellationToken stoppingToken)
     {
         bool confirmed;
         try
         {
-            confirmed = await _captchaManager.ChallengeInChat(message, EmojiOnlyCheckPrompt, EmojiOnlyCheckWait, stoppingToken);
+            confirmed = await _captchaManager.ChallengeInChat(message, prompt, InChatCaptchaWait, stoppingToken);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            _logger.LogWarning(e, "Unable to send emoji-only captcha");
+            _logger.LogWarning(e, "Unable to send in-chat captcha");
             confirmed = false;
         }
 
         if (confirmed || stoppingToken.IsCancellationRequested)
             return CheckResult.NoMoreAction;
 
-        await DeleteAndReportMessage(message, EmojiOnlyTimeoutReason, stoppingToken);
+        await DeleteAndReportMessage(message, timeoutReason, stoppingToken);
         return CheckResult.NoMoreAction;
+    }
+
+    private async Task<string?> GetStickerSetTitle(string setName, CancellationToken stoppingToken)
+    {
+        try
+        {
+            return (await _bot.GetStickerSet(setName, stoppingToken)).Title;
+        }
+        catch (ApiRequestException e)
+        {
+            _logger.LogInformation(e, "Cannot get sticker set {SetName}", setName);
+            return null;
+        }
     }
 
     private async Task<(CheckResult Result, ChatFullInfo? UserChat)> CheckUserBio(

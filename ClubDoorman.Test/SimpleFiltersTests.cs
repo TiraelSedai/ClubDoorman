@@ -111,6 +111,19 @@ public class Tests
         Assert.That(result, Is.EqualTo(expectedResult), word);
     }
 
+    [TestCase("ДЄТСКОЕ ТУТ — @lofelo5033bot", true, TestName = "bot mention")]
+    [TestCase("Любимый @ahahastya :: @fStikBot", true, TestName = "sticker maker bot mention")]
+    [TestCase("заходи t.me/+AbCdEf123", true, TestName = "private group invite")]
+    [TestCase("https://t.me/lofelo5033bot", true, TestName = "bot link")]
+    [TestCase("Любимый @ahahastya", false, TestName = "user mention")]
+    [TestCase("@robot_fan", false, TestName = "username with bot inside")]
+    [TestCase("Robot stickers", false, TestName = "word ending in bot")]
+    [TestCase("t.me/addstickers/cats", false, TestName = "public link")]
+    public void HasBotOrInviteLink_Tests(string title, bool expectedResult)
+    {
+        Assert.That(SimpleFilters.HasBotOrInviteLink(title), Is.EqualTo(expectedResult), title);
+    }
+
     [TestCase("привет", false, TestName = "NoEmoji")]
     [TestCase("♥️", true, TestName = "heart")]
     [TestCase("🩷", true, TestName = "heart2")]
