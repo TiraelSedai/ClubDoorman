@@ -539,6 +539,81 @@ public sealed class MessageProcessorMlOverrideTests
         }
     }
 
+    [TestCase(PaidChat)]
+    [TestCase(FreeChat)]
+    public async Task DatasetReviewDisabledChat_AmbiguousMl_DoesNotRequestDatasetModels(long chatId)
+    {
+        await using var fixture = await Fixture.Create(0, 0.9, true, "spam", datasetReviewDisabledChat: chatId);
+
+        await fixture.Check(chatId);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.JevRequests, Is.Empty);
+            Assert.That(fixture.LlmRequests, Has.Count.EqualTo(chatId == PaidChat ? 1 : 0), "Only paid moderation may ask Luna");
+            Assert.That(await fixture.Records(), Is.Empty);
+        }
+    }
+
+    [TestCase(-0.3917967f, 0.01, "not_spam", "конфиденс низкий")]
+    [TestCase(-1f, 0.99, "spam", "LLM считает сообщение спамом с высокой уверенностью")]
+    public async Task DatasetReviewDisabledChat_RequestsManualDatasetReviewWithoutJev(
+        float score,
+        double lunaProbability,
+        string jevLabel,
+        string expectedReport
+    )
+    {
+        await using var fixture = await Fixture.Create(
+            score,
+            lunaProbability,
+            true,
+            jevLabel,
+            1,
+            lowConfidenceHamForward: true,
+            datasetReviewDisabledChat: PaidChat
+        );
+
+        await fixture.Check(PaidChat);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.JevRequests, Is.Empty);
+            Assert.That(await fixture.Records(), Is.Empty);
+            Assert.That(
+                fixture.Requests.Where(x => x.Method == "sendMessage").Select(RequestText),
+                Has.Exactly(1).Contains(expectedReport)
+            );
+        }
+    }
+
+    [Test]
+    public async Task DatasetReviewDisabledChat_ApprovedUser_RequestsManualHamReviewWithoutModels()
+    {
+        await using var fixture = await Fixture.Create(
+            0.13794184f,
+            0.01,
+            true,
+            "not_spam",
+            1,
+            predictedSpam: true,
+            datasetReviewDisabledChat: PaidChat
+        );
+
+        await fixture.CheckApproved(PaidChat);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.LlmRequests, Is.Empty);
+            Assert.That(fixture.JevRequests, Is.Empty);
+            Assert.That(await fixture.Records(), Is.Empty);
+            Assert.That(
+                RequestText(fixture.Requests.Single(x => x.Method == "sendMessage")),
+                Does.Contain("Возможно стоит добавить в ham")
+            );
+        }
+    }
+
     [TestCase(0.899999, "spam", 0.9)]
     [TestCase(0.100001, "not_spam", 0.9)]
     [TestCase(0.9, "spam", 0.899999)]
@@ -941,7 +1016,8 @@ public sealed class MessageProcessorMlOverrideTests
             bool failForwardAfterDeletion = false,
             bool? predictedSpam = null,
             string? forwardError = null,
-            string? stickerSetTitle = null
+            string? stickerSetTitle = null,
+            long? datasetReviewDisabledChat = null
         )
         {
             var values = new Dictionary<string, string?>
@@ -958,6 +1034,7 @@ public sealed class MessageProcessorMlOverrideTests
                 ["DOORMAN_CHANNEL_MARKETOLOGY_EXCLUSION"] = null,
                 ["DOORMAN_LOW_CONFIDENCE_HAM_ENABLE"] = lowConfidenceHamForward ? "true" : null,
                 ["DOORMAN_APPROVED_ML_SPAM_CHECK_DISABLE"] = null,
+                ["DOORMAN_DATASET_REVIEW_DISABLE"] = datasetReviewDisabledChat?.ToString(),
             };
             var previousEnvironment = values.Keys.ToDictionary(key => key, Environment.GetEnvironmentVariable);
             foreach (var (key, value) in values)
@@ -1147,8 +1224,7 @@ public sealed class MessageProcessorMlOverrideTests
         {
             var processor = _services.GetRequiredService<MessageProcessor>();
             _reviewStarted =
-                _services.GetRequiredService<JevChecks>().Enabled
-                && (_score is > -0.5f and < 0.5f || chatId == PaidChat && _score < 0 && _lunaHighSpam);
+                DatasetReviewEnabled(chatId) && (_score is > -0.5f and < 0.5f || chatId == PaidChat && _score < 0 && _lunaHighSpam);
             var message = new Message
             {
                 Id = 123,
@@ -1311,7 +1387,7 @@ public sealed class MessageProcessorMlOverrideTests
         public async Task CheckApproved(long chatId)
         {
             await _services.GetRequiredService<UserManager>().Approve(_user.Id);
-            _reviewStarted = _score is > -0.5f and < 0.5f && _services.GetRequiredService<JevChecks>().Enabled;
+            _reviewStarted = _score is > -0.5f and < 0.5f && DatasetReviewEnabled(chatId);
             await _services
                 .GetRequiredService<MessageProcessor>()
                 .HandleUpdate(
@@ -1333,6 +1409,10 @@ public sealed class MessageProcessorMlOverrideTests
                     CancellationToken.None
                 );
         }
+
+        private bool DatasetReviewEnabled(long chatId) =>
+            _services.GetRequiredService<JevChecks>().Enabled
+            && !_services.GetRequiredService<Config>().DatasetReviewDisabledChats.Contains(chatId);
 
         public async Task<bool> SpamVerdictIsAvailable(long chatId)
         {

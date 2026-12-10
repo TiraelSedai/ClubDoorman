@@ -578,7 +578,7 @@ internal class MessageProcessor
                 )
                 {
                     // Below the ambiguous ML band, confident Luna spam is still worth a Jev check before asking admins.
-                    if (_jevChecks.Enabled)
+                    if (DatasetReviewEnabled(chat))
                         RunDatasetReview(
                             message,
                             score,
@@ -683,13 +683,15 @@ internal class MessageProcessor
         Func<AiChecks.SpamProbability?, Task>? onNoConsensus = null
     )
     {
-        if (!(score is > -0.5f and < 0.5f) || !_jevChecks.Enabled)
+        if (!(score is > -0.5f and < 0.5f) || !DatasetReviewEnabled(message.Chat))
             return (null, false);
 
         var luna = useModerationLuna ? _aiChecks.GetSpamProbability(message).AsTask() : null;
         RunDatasetReview(message, score, luna, onNoConsensus, stoppingToken);
         return (luna, true);
     }
+
+    private bool DatasetReviewEnabled(Chat chat) => _jevChecks.Enabled && !_config.DatasetReviewDisabledChats.Contains(chat.Id);
 
     private void RunDatasetReview(
         Message message,
