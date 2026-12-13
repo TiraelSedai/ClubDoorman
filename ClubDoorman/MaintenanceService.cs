@@ -25,7 +25,7 @@ internal sealed class MaintenanceService(IServiceScopeFactory serviceScopeFactor
         }
     }
 
-    private async Task PerformMaintenance(CancellationToken ct)
+    internal async Task PerformMaintenance(CancellationToken ct)
     {
         logger.LogInformation("Starting daily maintenance tasks");
 
@@ -41,13 +41,6 @@ internal sealed class MaintenanceService(IServiceScopeFactory serviceScopeFactor
         using var scope = serviceScopeFactory.CreateScope();
         await using var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        var approvedUserIds = await db.ApprovedUsers.AsNoTracking().Select(u => u.Id).ToListAsync(ct);
-
-        if (approvedUserIds.Count == 0)
-            return 0;
-
-        var deleted = await db.HalfApprovedUsers.Where(h => approvedUserIds.Contains(h.Id)).ExecuteDeleteAsync(ct);
-
-        return deleted;
+        return await db.HalfApprovedUsers.Where(h => db.ApprovedUsers.Any(a => a.Id == h.Id)).ExecuteDeleteAsync(ct);
     }
 }
