@@ -662,16 +662,6 @@ internal class MessageProcessor
             return CheckResult.Suspicious;
         }
 
-        if (SimpleFilters.HasGuillemets(rawText))
-        {
-            await DontDeleteButReportMessage(
-                message,
-                $"В сообщении есть кавычки-ёлочки.{Environment.NewLine}{RareTypographyNote}",
-                stoppingToken
-            );
-            return CheckResult.Suspicious;
-        }
-
         return CheckResult.Pass;
     }
 

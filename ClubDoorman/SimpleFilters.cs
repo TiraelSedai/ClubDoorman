@@ -12,8 +12,6 @@ public static partial class SimpleFilters
 
     public static bool HasEmDash(string message) => message.Contains('\u2014');
 
-    public static bool HasGuillemets(string message) => message.AsSpan().ContainsAny('«', '»');
-
     public static bool HasBotOrInviteLink(string text) => BotOrInviteLink().IsMatch(text);
 
     // A bot username always ends in "bot"; t.me/+ is a private group invite

@@ -51,13 +51,12 @@ public sealed class MessageProcessorMlOverrideTests
         }
     }
 
-    [TestCase("Это не баг \u2014 это фича, просто посмотрите внимательнее", "длинное тире")]
-    [TestCase("Это не баг, а «фича», просто посмотрите внимательнее", "кавычки-ёлочки")]
-    public async Task PaidHamWithRareTypography_IsReportedWithoutDeletion(string text, string reason)
+    [Test]
+    public async Task PaidHamWithEmDash_IsReportedWithoutDeletion()
     {
         await using var fixture = await Fixture.Create(score: -1f, llmProbability: 0.0, llmAvailable: true);
 
-        await fixture.CheckTextUpdate(PaidChat, text);
+        await fixture.CheckTextUpdate(PaidChat, "Это не баг \u2014 это фича, просто посмотрите внимательнее");
 
         using (Assert.EnterMultipleScope())
         {
@@ -66,9 +65,20 @@ public sealed class MessageProcessorMlOverrideTests
             Assert.That(fixture.Requests.Select(x => x.Method), Does.Not.Contain("restrictChatMember"));
             Assert.That(
                 RequestText(fixture.Requests.Single(x => x.Method == "sendMessage")),
-                Does.StartWith("Сообщение НЕ удалено").And.Contain(reason).And.Contain("99% людей не пользуются этой типографикой")
+                Does.StartWith("Сообщение НЕ удалено").And.Contain("длинное тире").And.Contain("99% людей не пользуются этой типографикой")
             );
         }
+    }
+
+    [Test]
+    public async Task PaidHamWithGuillemets_IsNotReported()
+    {
+        // iOS smart punctuation turns straight quotes into guillemets on the Russian keyboard, so they are no LLM tell
+        await using var fixture = await Fixture.Create(score: -1f, llmProbability: 0.0, llmAvailable: true);
+
+        await fixture.CheckTextUpdate(PaidChat, "Это не баг, а «фича», просто посмотрите внимательнее");
+
+        Assert.That(fixture.Requests.Where(x => x.Method is "forwardMessage" or "sendMessage" or "deleteMessage"), Is.Empty);
     }
 
     [Test]
