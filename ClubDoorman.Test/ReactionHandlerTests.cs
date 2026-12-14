@@ -6,7 +6,7 @@ namespace ClubDoorman.Test;
 public class ReactionHandlerTests
 {
     [Test]
-    public void BuildReactionAutobanNotificationMessage_IncludesReasonUserChatAndPostLink()
+    public void BuildReactionAutobanNotificationMessage_IncludesReasonUserChatPostLinkAndRemovalGuide()
     {
         var chat = new Chat
         {
@@ -29,6 +29,7 @@ public class ReactionHandlerTests
             Assert.That(message, Does.Contain("Авто-бан по реакции: пользователь из банлиста"));
             Assert.That(message, Does.Contain("Юзер Spam User @spam_user из чата Paid Chat"));
             Assert.That(message, Does.Contain("https://t.me/c/1234567890/123"));
+            Assert.That(message, Does.Contain("- зажмите реакцию спамера"));
         }
     }
 

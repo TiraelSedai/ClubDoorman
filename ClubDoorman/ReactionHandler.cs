@@ -135,6 +135,6 @@ internal class ReactionHandler
     )
     {
         var at = user.Username == null ? "" : $" @{user.Username}";
-        return $"Авто-бан по реакции: {reason}{Environment.NewLine}Юзер {Utils.FullName(user)}{at} из чата {chat.Title}{Environment.NewLine}{Utils.LinkToMessage(chat, messageId)}";
+        return $"Авто-бан по реакции: {reason}{Environment.NewLine}Юзер {Utils.FullName(user)}{at} из чата {chat.Title}{Environment.NewLine}{Utils.LinkToMessage(chat, messageId)}{Environment.NewLine}{Environment.NewLine}Бан не снимает реакцию, удалите её вручную:{Environment.NewLine}- зажмите реакции на сообщении по ссылке{Environment.NewLine}- зажмите реакцию спамера";
     }
 }
