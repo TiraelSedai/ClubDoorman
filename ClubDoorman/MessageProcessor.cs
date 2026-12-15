@@ -278,7 +278,14 @@ internal class MessageProcessor
 
         if (await _userManager.InBanlist(user.Id))
         {
-            _logger.LogDebug("InBanlist");
+            _logger.LogInformation(
+                "Message from user in banlist. Chat {ChatId} {ChatTitle}, User {UserId} {User}, autoban {AutoBan}",
+                chat.Id,
+                chat.Title,
+                user.Id,
+                Utils.FullName(user),
+                _config.BlacklistAutoBan
+            );
             if (_config.BlacklistAutoBan)
             {
                 var stats = _statistics.Stats.GetOrAdd(chat.Id, new Stats(chat.Title) { Id = chat.Id });

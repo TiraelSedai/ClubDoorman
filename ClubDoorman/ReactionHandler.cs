@@ -41,7 +41,13 @@ internal class ReactionHandler
             try
             {
                 await _bot.BanChatMember(chat.Id, user.Id);
-                _logger.LogDebug("Banned blacklisted user {FullName} @{Username} based on reaction", Utils.FullName(user), user.Username);
+                _logger.LogInformation(
+                    "Banned user from banlist based on reaction. Chat {ChatId} {ChatTitle}, User {UserId} {User}",
+                    chat.Id,
+                    chat.Title,
+                    user.Id,
+                    Utils.FullName(user)
+                );
                 if (_config.NonFreeChat(chat.Id))
                 {
                     await _bot.SendMessage(

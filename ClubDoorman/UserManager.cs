@@ -166,22 +166,12 @@ internal sealed class UserManager : IDisposable
 
     public async Task Unban(long userId, CancellationToken ct = default)
     {
-        var key = $"user:banned:{userId}";
-        using var scope = _serviceScopeFactory.CreateScope();
-        using var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var count = await db.BlacklistedUsers.Where(x => x.Id == userId).ExecuteDeleteAsync(cancellationToken: ct);
-        await db.SaveChangesAsync(ct);
-        await _cache.RemoveAsync(key, ct);
+        await _cache.RemoveAsync($"user:banned:{userId}", ct);
         await Approve([userId]);
     }
 
     private async ValueTask<bool> GetUserBanned(long userId)
     {
-        using var scope = _serviceScopeFactory.CreateScope();
-        using var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var count = await db.BlacklistedUsers.Where(x => x.Id == userId).CountAsync();
-        if (count > 0)
-            return true;
         using var cts = new CancellationTokenSource();
         cts.CancelAfter(TimeSpan.FromSeconds(3));
         try
@@ -190,11 +180,7 @@ internal sealed class UserManager : IDisposable
                 $"https://api.lols.bot/account?id={userId}&quick=true",
                 cts.Token
             );
-            if (!result!.banned)
-                return false;
-            db.Add(new BlacklistedUser { Id = userId });
-            await db.SaveChangesAsync();
-            return true;
+            return result!.banned;
         }
         catch (OperationCanceledException)
         {

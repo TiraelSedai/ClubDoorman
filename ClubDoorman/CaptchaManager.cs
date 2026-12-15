@@ -276,6 +276,13 @@ internal partial class CaptchaManager
             var stats = _statistics.Stats.GetOrAdd(chat.Id, new Stats(chat.Title) { Id = chat.Id });
             stats.BlacklistBanned++;
             await _bot.BanChatMember(chat.Id, user.Id);
+            _logger.LogInformation(
+                "Banned joining user from banlist. Chat {ChatId} {ChatTitle}, User {UserId} {User}",
+                chat.Id,
+                chat.Title,
+                user.Id,
+                Utils.FullName(user)
+            );
             return true;
         }
         catch (Exception e)

@@ -51,6 +51,21 @@ public sealed class MessageProcessorMlOverrideTests
         }
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Join_BansUserFromBanlist_InsteadOfCaptcha(bool inBanlist)
+    {
+        await using var fixture = await Fixture.Create(score: -1f, llmProbability: 0.0, llmAvailable: true);
+
+        await fixture.Join(PaidChat, inBanlist);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Requests.Count(x => x.Method == "banChatMember"), Is.EqualTo(inBanlist ? 1 : 0));
+            Assert.That(fixture.Requests.Count(x => x.Method == "sendMessage"), Is.EqualTo(inBanlist ? 0 : 1));
+        }
+    }
+
     [Test]
     public async Task PaidHamWithEmDash_IsReportedWithoutDeletion()
     {
@@ -1283,6 +1298,34 @@ public sealed class MessageProcessorMlOverrideTests
                 );
         }
 
+        /// <param name="inBanlist">The lols verdict, seeded into the cache in front of the lols call.</param>
+        public async Task Join(long chatId, bool inBanlist)
+        {
+            await _services.GetRequiredService<HybridCache>().SetAsync($"user:banned:{_user.Id}", inBanlist);
+            var chat = new Chat
+            {
+                Id = chatId,
+                Title = chatId == PaidChat ? "Paid" : "Free",
+                Type = ChatType.Supergroup,
+            };
+            await _services
+                .GetRequiredService<MessageProcessor>()
+                .HandleUpdate(
+                    new Update
+                    {
+                        ChatMember = new ChatMemberUpdated
+                        {
+                            Chat = chat,
+                            From = _user,
+                            Date = DateTime.UtcNow,
+                            OldChatMember = new ChatMemberLeft { User = _user },
+                            NewChatMember = new ChatMemberMember { User = _user },
+                        },
+                    },
+                    CancellationToken.None
+                );
+        }
+
         /// <param name="captchaAnswer">Which captcha button to press; null when no captcha is expected.</param>
         public async Task CheckStickerUpdate(long chatId, bool? captchaAnswer)
         {
@@ -1545,7 +1588,9 @@ public sealed class MessageProcessorMlOverrideTests
                         },
                     }
                 ),
-                "deleteMessage" or "restrictChatMember" or "answerCallbackQuery" => JsonResponse(new { ok = true, result = true }),
+                "deleteMessage" or "restrictChatMember" or "banChatMember" or "answerCallbackQuery" => JsonResponse(
+                    new { ok = true, result = true }
+                ),
                 _ => throw new InvalidOperationException($"Unexpected Telegram request: {method}"),
             };
 
