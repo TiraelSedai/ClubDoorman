@@ -773,6 +773,10 @@ internal class MessageProcessor
         return CheckResult.Pass;
     }
 
+    /// <summary>
+    /// Admins are asked to label a message by hand only when the models abstain: pass that request as <paramref name="onNoConsensus"/>,
+    /// and send it yourself when the review was not started.
+    /// </summary>
     private (Task<AiChecks.SpamProbability>? Luna, bool Started) StartDatasetReview(
         Message message,
         float score,
