@@ -3,6 +3,7 @@
 internal class Consts
 {
     public const int BigChannelSubsCount = 1000;
+    public const int SmallChannelSubsCount = 10;
     public const float ClassifierSpamScoreThreshold = 0.3f;
     public const float ClassifierLlmOverrideScoreThreshold = 2f;
     public const double LlmLowProbability = 0.75;

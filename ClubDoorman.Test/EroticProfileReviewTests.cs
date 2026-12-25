@@ -45,6 +45,7 @@ public sealed class EroticProfileReviewTests
     private string? _failedModel;
     private TaskCompletionSource? _reviewBarrier;
     private int _reviewsStarted;
+    private int? _channelSubscribers;
 
     [SetUp]
     public async Task SetUp()
@@ -77,6 +78,7 @@ public sealed class EroticProfileReviewTests
         _failedModel = null;
         _reviewBarrier = null;
         _reviewsStarted = 0;
+        _channelSubscribers = 42;
         _user = new User
         {
             Id = Interlocked.Increment(ref _nextUserId),
@@ -191,7 +193,7 @@ public sealed class EroticProfileReviewTests
     public async Task ReviewersReceiveIdenticalPromptImagesAndSchema_AndRunConcurrently(bool eroticOnly)
     {
         _profile.Bio = eroticOnly ? null : "Profile bio";
-        _profile.LinkedChatId = eroticOnly ? null : -1002222222222;
+        _profile.PersonalChat = eroticOnly ? null : PersonalChannel();
         _profile.Photo = new ChatPhoto
         {
             BigFileId = "avatar",
@@ -222,6 +224,91 @@ public sealed class EroticProfileReviewTests
             if (!eroticOnly)
                 Assert.That(requests[0].GetProperty("messages").GetRawText(), Does.Contain("Channel bio"));
         }
+    }
+
+    [Test]
+    public async Task PersonalChannelWithoutBio_IsJudgedWithItsDescriptionAndSubscribers()
+    {
+        _profile.Bio = null;
+        _profile.PersonalChat = PersonalChannel();
+        _selfPromotionScore = 0.9;
+
+        var verdict = await Check();
+
+        var prompt = PromptText(_llmRequests.First());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verdict.Probability.SelfPromotionProbability, Is.EqualTo(0.9));
+            Assert.That(prompt, Does.Contain("Название: Channel").And.Contain("Описание: Channel bio"));
+            Assert.That(prompt, Does.Contain("Подписчиков: от 10 до 99"));
+        }
+    }
+
+    [Test]
+    public async Task SubscriberGrowthWithinTheSameMagnitude_ReusesTheVerdict()
+    {
+        _profile.PersonalChat = PersonalChannel();
+        await Check();
+        _llmRequests.Clear();
+
+        _channelSubscribers = 43;
+        await Check();
+        Assert.That(_llmRequests, Is.Empty);
+
+        _channelSubscribers = 4300;
+        await Check();
+        Assert.That(PromptText(_llmRequests.First()), Does.Contain("Подписчиков: от 1000 до 9999"));
+    }
+
+    [TestCase(9, false, true)]
+    [TestCase(9, true, true)]
+    [TestCase(10, false, false)]
+    [TestCase(null, false, false)]
+    public async Task SmallPersonalChannel_IsReportedWithoutDeletion(int? subscribers, bool llmFails, bool reported)
+    {
+        _scores[PrimaryModel] = 0;
+        _failedModel = llmFails ? PrimaryModel : null;
+        _profile.PersonalChat = PersonalChannel();
+        _channelSubscribers = subscribers;
+        var message = new Message
+        {
+            Id = 123,
+            From = _user,
+            Chat = PaidGroup(),
+            Text = "Hello",
+        };
+        using var cancellation = new CancellationTokenSource();
+
+        var result = await _services
+            .GetRequiredService<MessageProcessor>()
+            .CheckUserProfile(message, _user, _profile, message.Text, message.Chat, AdminChat, cancellation.Token);
+        await cancellation.CancelAsync();
+
+        // the body is JSON with escaped cyrillic
+        var reports = _telegramRequests
+            .Where(x => x.Method == "sendMessage")
+            .Select(x => JsonDocument.Parse(x.Body).RootElement.GetProperty("text").GetString())
+            .Where(x => x!.Contains("Привязан канал с малым количеством подписчиков"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reports.Count(), Is.EqualTo(reported ? 1 : 0));
+            Assert.That(result, Is.EqualTo(reported ? CheckResult.Suspicious : CheckResult.Pass));
+            Assert.That(
+                _telegramRequests,
+                Has.None.Matches<(string Method, string Body)>(x => x.Method is "banChatMember" or "deleteMessage" or "restrictChatMember")
+            );
+        }
+    }
+
+    [Test]
+    public async Task UnknownSubscriberCount_KeepsTheChannelInThePrompt()
+    {
+        _profile.PersonalChat = PersonalChannel();
+        _channelSubscribers = null;
+
+        await Check();
+
+        Assert.That(PromptText(_llmRequests.First()), Does.Contain("Описание: Channel bio").And.Not.Contain("Подписчиков"));
     }
 
     [Test]
@@ -479,6 +566,25 @@ public sealed class EroticProfileReviewTests
 
     private ValueTask<AiChecks.SpamPhotoBio> Check() => _checks.GetAttentionBaitProbability(PaidChat, _user, _profile);
 
+    private static Chat PersonalChannel() =>
+        new()
+        {
+            Id = -1002222222222,
+            Type = ChatType.Channel,
+            Title = "Channel",
+        };
+
+    private static string PromptText(JsonElement request) =>
+        string.Join(
+            '\n',
+            request
+                .GetProperty("messages")
+                .EnumerateArray()
+                .Select(x => x.GetProperty("content"))
+                .Where(x => x.ValueKind == JsonValueKind.String)
+                .Select(x => x.GetString())
+        );
+
     private static Chat PaidGroup() =>
         new()
         {
@@ -572,6 +678,16 @@ public sealed class EroticProfileReviewTests
                         ),
                 }
             ),
+            "getChatMemberCount" => _channelSubscribers == null
+                ? JsonResponse(
+                    new
+                    {
+                        ok = false,
+                        error_code = 400,
+                        description = "Bad Request: member list is inaccessible",
+                    }
+                )
+                : JsonResponse(new { ok = true, result = _channelSubscribers }),
             "sendMessage" or "forwardMessage" => JsonResponse(
                 new
                 {

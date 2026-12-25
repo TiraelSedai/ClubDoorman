@@ -122,9 +122,12 @@ internal class AiChecks
         if (await _userManager.IsHalfApproved(user.Id))
             return NoBait;
 
+        // a plain fact about the profile, it must survive a failed LLM request
+        var hasSmallChannel = false;
         try
         {
             var inputs = await _profileInputCollector.Collect(user, userChat, cancellationToken);
+            hasSmallChannel = inputs.HasSmallChannel;
             var prompt = RenderProfilePrompt(inputs);
             var verdict = await _hybridCache.GetOrCreateAsync(
                 endpoint.CacheKey(prompt.Key),
@@ -150,6 +153,7 @@ internal class AiChecks
                 new HybridCacheEntryOptions { LocalCacheExpiration = endpoint.ProfileCacheLifetime },
                 cancellationToken: cancellationToken
             );
+            verdict = verdict with { HasSmallChannel = hasSmallChannel };
             if (!_config.EroticAutoBan || endpoint != _paid || verdict.Probability.EroticProbability < Consts.LlmLowProbability)
                 return verdict;
 
@@ -183,7 +187,7 @@ internal class AiChecks
             // nothing is cached when the factory throws, so the next message retries instead of reusing a zero verdict
             // an LLM endpoint is optional by design, so failing to reach one is routine and must not read as a fault
             _logger.Log(e is HttpRequestException ? LogLevel.Information : LogLevel.Warning, e, nameof(GetAttentionBaitProbability));
-            return NoBait;
+            return NoBait with { HasSmallChannel = hasSmallChannel };
         }
     }
 
@@ -420,7 +424,7 @@ internal class AiChecks
                     );
                     return;
                 }
-                if (chat.LinkedChatId != userChat.LinkedChatId)
+                if (chat.PersonalChat?.Id != userChat.PersonalChat?.Id)
                 {
                     await ifChanged.Invoke("у пользователя сменился привязанный канал", chat);
                     return;
@@ -681,6 +685,7 @@ internal class AiChecks
     internal sealed record SpamPhotoBio(BioClassProbability Probability, byte[] Photo, string NameBio)
     {
         public EroticReview? Review { get; init; }
+        public bool HasSmallChannel { get; init; }
     }
 
     internal sealed record EroticReview(BioClassProbability MiMo, BioClassProbability Glm)
@@ -704,7 +709,11 @@ internal class AiChecks
         string? PhotoBigFileId,
         PromptSection? LinkedChannel,
         IReadOnlyList<PromptSection> MentionedChannels
-    );
+    )
+    {
+        /// <summary>False when the subscribers could not be counted.</summary>
+        public bool HasSmallChannel { get; init; }
+    }
 
     /// <summary>One user message and the photo that follows it, if any.</summary>
     internal sealed record PromptSection(string Text, string? PhotoUniqueId, string? PhotoBigFileId)
@@ -755,19 +764,23 @@ internal sealed class ProfileInputCollector(ITelegramBotClient bot, ILogger<AiCh
         var userName = userChat.Username ?? user.Username;
 
         AiChecks.PromptSection? linkedChannel = null;
-        var linked = userChat.LinkedChatId;
-        if (linked != null)
+        int? subscribers = null;
+        // LinkedChatId is only ever set for channels and supergroups, a user's own channel is PersonalChat
+        var personal = userChat.PersonalChat;
+        if (personal != null)
         {
+            const string header = "Информация о привязанном канале:";
             try
             {
-                linkedChannel = ChannelSection("Информация о привязанном канале:", await bot.GetChat(linked, cancellationToken: ct));
+                var channel = await bot.GetChat(personal.Id, cancellationToken: ct);
+                subscribers = await CountSubscribers(personal.Id, ct);
+                linkedChannel = ChannelSection(header, channel, subscribers);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                // a private linked channel is a 400 on every message, and a null section would silently downgrade
-                // the whole check to the erotic-only branch, so say it out loud instead
-                logger.LogWarning(e, "Unable to fetch linked channel {ChannelId}", linked);
-                linkedChannel = new AiChecks.PromptSection($"Информация о привязанном канале: недоступна (id {linked})", null, null);
+                // a null section would silently downgrade the whole check to the erotic-only branch, so keep what the profile told us
+                logger.LogWarning(e, "Unable to fetch linked channel {ChannelId}", personal.Id);
+                linkedChannel = new AiChecks.PromptSection($"{header}\nНазвание: {personal.Title}\nОписание недоступно", null, null);
             }
         }
 
@@ -823,10 +836,37 @@ internal sealed class ProfileInputCollector(ITelegramBotClient bot, ILogger<AiCh
             avatar?.BigFileId,
             linkedChannel,
             mentioned
-        );
+        )
+        {
+            HasSmallChannel = subscribers < Consts.SmallChannelSubsCount,
+        };
     }
 
-    private static AiChecks.PromptSection ChannelSection(string header, ChatFullInfo chat)
+    private async Task<int?> CountSubscribers(long channelId, CancellationToken ct)
+    {
+        try
+        {
+            return await bot.GetChatMemberCount(channelId, cancellationToken: ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            logger.LogWarning(e, "Unable to count subscribers of linked channel {ChannelId}", channelId);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The section text is part of the verdict cache key, so an exact count would ask the LLM again after every new subscriber.
+    /// </summary>
+    private static string Magnitude(int count)
+    {
+        if (count < 10)
+            return "меньше 10";
+        var digits = count.ToString(CultureInfo.InvariantCulture).Length;
+        return $"от 1{new string('0', digits - 1)} до {new string('9', digits)}";
+    }
+
+    private static AiChecks.PromptSection ChannelSection(string header, ChatFullInfo chat, int? subscribers = null)
     {
         var info = new StringBuilder();
         info.Append(CultureInfo.InvariantCulture, $"{header}\nНазвание: {chat.Title}");
@@ -834,6 +874,8 @@ internal sealed class ProfileInputCollector(ITelegramBotClient bot, ILogger<AiCh
             info.Append(CultureInfo.InvariantCulture, $"\nЮзернейм: @{chat.Username}");
         if (chat.Description != null)
             info.Append(CultureInfo.InvariantCulture, $"\nОписание: {chat.Description}");
+        if (subscribers != null)
+            info.Append(CultureInfo.InvariantCulture, $"\nПодписчиков: {Magnitude(subscribers.Value)}");
         if (chat.Photo != null)
             info.Append("\nФото:");
         return new AiChecks.PromptSection(info.ToString(), chat.Photo?.BigFileUniqueId, chat.Photo?.BigFileId);
