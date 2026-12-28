@@ -9,7 +9,6 @@ using Polly.Retry;
 using Telegram.Bot;
 using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
-using tryAGI.OpenAI;
 
 namespace ClubDoorman;
 
@@ -22,8 +21,8 @@ internal class AiChecks
         UserManager userManager,
         ILogger<AiChecks> logger,
         TelegramInvitePreviews invitePreviews,
-        OpenAiClient? paidApi = null,
-        OpenAiClient? freeApi = null
+        ChatCompletionClient? paidApi = null,
+        ChatCompletionClient? freeApi = null
     )
     {
         _bot = bot;
@@ -36,38 +35,33 @@ internal class AiChecks
         _paid =
             _config.OpenRouterApi == null
                 ? null
-                : new(paidApi ?? CustomProviders.OpenRouter(_config.OpenRouterApi), PaidModel, PaidRetry, PaidProfileCacheLifetime);
+                : new(
+                    paidApi ?? new ChatCompletionClient(new HttpClient(), OpenRouterUrl, _config.OpenRouterApi),
+                    PaidModel,
+                    PaidRetry,
+                    PaidProfileCacheLifetime
+                );
         var free = _config.FreeLlm;
         // a local model answers in minutes, not seconds, and a free chat is never in a hurry: wait long, ask once
         _free = free == null ? null : new(freeApi ?? BuildFreeClient(free), free.Model, ResiliencePipeline.Empty, FreeProfileCacheLifetime);
     }
 
     private static readonly ResiliencePipeline PaidRetry = new ResiliencePipelineBuilder()
-        .AddRetry(new RetryStrategyOptions() { Delay = TimeSpan.FromMilliseconds(50) })
+        .AddRetry(new RetryStrategyOptions() { Delay = TimeSpan.FromMilliseconds(500), BackoffType = DelayBackoffType.Exponential })
         .Build();
     private static readonly TimeSpan PaidProfileCacheLifetime = TimeSpan.FromDays(7);
     private static readonly TimeSpan FreeProfileCacheLifetime = TimeSpan.FromHours(12);
     private static readonly TimeSpan FreeLlmTimeout = TimeSpan.FromMinutes(10);
 
-    internal static OpenAiClient BuildFreeClient(Config.FreeLlmSettings free)
-    {
-        var client = new OpenAiClient(
-            free.ApiKey,
-            new HttpClient(new FreeLlmRequestHandler()) { Timeout = FreeLlmTimeout },
-            baseUri: free.BaseUrl
-        );
-        // the SDK retries three times on its own, and a local model that is down or overloaded stays that way
-        client.Options.Retry = new AutoSDKRetryOptions { MaxAttempts = 1 };
-        return client;
-    }
+    internal static ChatCompletionClient BuildFreeClient(Config.FreeLlmSettings free) =>
+        new(new HttpClient { Timeout = FreeLlmTimeout }, free.BaseUrl, free.ApiKey, disableThinking: true);
 
+    private static readonly Uri OpenRouterUrl = new("https://openrouter.ai/api/v1");
     const string PaidModel = "openai/gpt-6-luna:floor";
     private const string MiMoReviewModel = "xiaomi/mimo-v2.6-flash:floor";
-    private const int MaxCompletionTokens = 2048;
     private const string GlmReviewModel = "z-ai/glm-5.3-flash:floor";
     private readonly LlmEndpoint? _paid;
     private readonly LlmEndpoint? _free;
-    private readonly JsonSerializerOptions jso = new() { Converters = { new JsonStringEnumConverter() } };
     private readonly ITelegramBotClient _bot;
     private readonly ProfileInputCollector _profileInputCollector;
     private readonly Config _config;
@@ -248,21 +242,21 @@ internal class AiChecks
         return new SpamPhotoBio(probability, pic, prompt.NameBio);
     }
 
-    internal static async Task<(List<ChatCompletionRequestMessage> Messages, byte[] Avatar)> BuildProfileMessages(
+    internal static async Task<(List<ChatMessage> Messages, byte[] Avatar)> BuildProfileMessages(
         ProfilePrompt prompt,
         ITelegramBotClient bot,
         CancellationToken ct = default
     )
     {
-        var messages = new List<ChatCompletionRequestMessage>();
+        var messages = new List<ChatMessage>();
         if (prompt.SystemMessage != null)
-            messages.Add(prompt.SystemMessage.AsSystemMessage());
+            messages.Add(ChatMessage.System(prompt.SystemMessage));
 
         var pic = Array.Empty<byte>();
         for (var i = 0; i < prompt.Sections.Count; i++)
         {
             var section = prompt.Sections[i];
-            messages.Add(section.Text.AsUserMessage());
+            messages.Add(ChatMessage.User(section.Text));
             var photoBytes = section.PhotoBytes;
             if (photoBytes == null)
             {
@@ -282,7 +276,7 @@ internal class AiChecks
 
     private async Task<BioClassProbability> AskProfileModel(
         bool eroticOnly,
-        List<ChatCompletionRequestMessage> messages,
+        List<ChatMessage> messages,
         LlmEndpoint endpoint,
         CancellationToken ct
     )
@@ -290,47 +284,15 @@ internal class AiChecks
         using var scope = _logger.BeginScope("Profile model {Model}", endpoint.Model);
         if (eroticOnly)
         {
-            var erotic = await endpoint.Retry.ExecuteAsync(
-                async token =>
-                    await endpoint.Api.Chat.CreateChatCompletionAsAsync<SpamProbability>(
-                        messages: messages,
-                        model: endpoint.Model,
-                        strict: true,
-                        maxCompletionTokens: MaxCompletionTokens,
-                        jsonSerializerOptions: jso,
-                        cancellationToken: token
-                    ),
-                ct
-            );
-            if (erotic.Value1 == null)
-            {
-                _logger.LogWarning("LLM GetEroticPhotoBaitProbability: {@Resp}", erotic);
-                throw new InvalidOperationException("LLM returned no parsed erotic verdict");
-            }
-            var probability = new BioClassProbability { EroticProbability = erotic.Value1.Probability, Reason = erotic.Value1.Reason };
+            var erotic = await endpoint.Ask<SpamProbability>(messages, ct);
+            var probability = new BioClassProbability { EroticProbability = erotic.Probability, Reason = erotic.Reason };
             _logger.LogInformation("LLM GetEroticPhotoBaitProbability: {@Prob}", probability);
             return probability;
         }
 
-        var response = await endpoint.Retry.ExecuteAsync(
-            async token =>
-                await endpoint.Api.Chat.CreateChatCompletionAsAsync<BioClassProbability>(
-                    messages: messages,
-                    model: endpoint.Model,
-                    strict: true,
-                    maxCompletionTokens: MaxCompletionTokens,
-                    jsonSerializerOptions: jso,
-                    cancellationToken: token
-                ),
-            ct
-        );
-        if (response.Value1 == null)
-        {
-            _logger.LogWarning("LLM GetAttentionBaitProbability: {@Resp}", response);
-            throw new InvalidOperationException("LLM returned no parsed profile verdict");
-        }
-        _logger.LogInformation("LLM GetAttentionBaitProbability: {@Prob}", response.Value1);
-        return response.Value1;
+        var verdict = await endpoint.Ask<BioClassProbability>(messages, ct);
+        _logger.LogInformation("LLM GetAttentionBaitProbability: {@Prob}", verdict);
+        return verdict;
     }
 
     internal record ChatDescription(string Description, long? ChannelId);
@@ -620,38 +582,22 @@ internal class AiChecks
             endpoint.Model
         );
 
-        var messages = new List<ChatCompletionRequestMessage> { SpamSystemMessage.AsSystemMessage(), prompt.AsUserMessage() };
+        var messages = new List<ChatMessage> { ChatMessage.System(SpamSystemMessage), ChatMessage.User(prompt) };
         if (imageBytes != null)
             messages.Add(CreateSpamImageMessage(imageBytes));
 
-        var response = await endpoint.Retry.ExecuteAsync(
-            async token =>
-                await endpoint.Api.Chat.CreateChatCompletionAsAsync<SpamProbability>(
-                    messages: messages,
-                    model: endpoint.Model,
-                    strict: true,
-                    maxCompletionTokens: MaxCompletionTokens,
-                    jsonSerializerOptions: jso,
-                    cancellationToken: token
-                ),
-            ct
-        );
-        if (response.Value1 == null)
-        {
-            _logger.LogWarning("LLM GetSpamProbability resp {@Resp}", response);
-            throw new InvalidOperationException("LLM returned no parsed spam verdict");
-        }
-        if (!double.IsFinite(response.Value1.Probability) || response.Value1.Probability is < 0 or > 1)
+        var verdict = await endpoint.Ask<SpamProbability>(messages, ct);
+        if (!double.IsFinite(verdict.Probability) || verdict.Probability is < 0 or > 1)
             throw new JsonException("Invalid Luna spam probability");
-        _logger.LogInformation("LLM GetSpamProbability {@Prob}", response.Value1);
-        return response.Value1;
+        _logger.LogInformation("LLM GetSpamProbability {@Prob}", verdict);
+        return verdict;
     }
 
-    internal static ChatCompletionRequestUserMessage CreateContextImageMessage(byte[] imageBytes, string mimeType = "image/jpeg") =>
-        imageBytes.AsUserMessage(mimeType: mimeType, detail: ChatCompletionRequestMessageContentPartImageImageUrlDetail.Low)!;
+    internal static ChatMessage CreateContextImageMessage(byte[] imageBytes, string mimeType = "image/jpeg") =>
+        ChatMessage.UserImage(imageBytes, mimeType, ImageDetail.Low);
 
-    internal static ChatCompletionRequestUserMessage CreateSpamImageMessage(byte[] imageBytes) =>
-        imageBytes.AsUserMessage(mimeType: "image/jpg", detail: ChatCompletionRequestMessageContentPartImageImageUrlDetail.High)!;
+    internal static ChatMessage CreateSpamImageMessage(byte[] imageBytes) =>
+        ChatMessage.UserImage(imageBytes, "image/jpg", ImageDetail.High);
 
     internal static PhotoSize SelectHighestQualityPhoto(IEnumerable<PhotoSize> photos) =>
         photos
@@ -748,9 +694,12 @@ internal class AiChecks
     internal sealed record SpamPrompt(string Text, string Key);
 
     /// <summary>An OpenAI compatible endpoint together with the model to ask and profile cache lifetime. Cached verdicts are keyed per model.</summary>
-    private sealed record LlmEndpoint(OpenAiClient Api, string Model, ResiliencePipeline Retry, TimeSpan ProfileCacheLifetime)
+    private sealed record LlmEndpoint(ChatCompletionClient Api, string Model, ResiliencePipeline Retry, TimeSpan ProfileCacheLifetime)
     {
         public string CacheKey(string promptKey) => $"{promptKey}:{Model}";
+
+        public async Task<T> Ask<T>(IReadOnlyList<ChatMessage> messages, CancellationToken ct)
+            where T : class => await Retry.ExecuteAsync(async token => await Api.Complete<T>(Model, messages, token), ct);
     }
 }
 

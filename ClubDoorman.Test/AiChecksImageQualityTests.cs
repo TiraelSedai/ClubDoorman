@@ -1,5 +1,4 @@
 using Telegram.Bot.Types;
-using tryAGI.OpenAI;
 
 namespace ClubDoorman.Test;
 
@@ -90,7 +89,7 @@ public class AiChecksImageQualityTests
 
         var detail = ExtractImageDetail(message);
 
-        Assert.That(detail, Is.EqualTo(ChatCompletionRequestMessageContentPartImageImageUrlDetail.Low));
+        Assert.That(detail, Is.EqualTo(ImageDetail.Low));
     }
 
     [Test]
@@ -100,18 +99,8 @@ public class AiChecksImageQualityTests
 
         var detail = ExtractImageDetail(message);
 
-        Assert.That(detail, Is.EqualTo(ChatCompletionRequestMessageContentPartImageImageUrlDetail.High));
+        Assert.That(detail, Is.EqualTo(ImageDetail.High));
     }
 
-    private static ChatCompletionRequestMessageContentPartImageImageUrlDetail? ExtractImageDetail(ChatCompletionRequestUserMessage message)
-    {
-        Assert.That(message.Content.IsValue2, Is.True, "Expected image message content parts.");
-        Assert.That(message.Content.Value2, Has.Count.EqualTo(1), "Expected single image content part.");
-
-        var part = message.Content.Value2.Single();
-        Assert.That(part.IsImageContentPart, Is.True, "Expected image content part.");
-        Assert.That(part.ImageContentPart, Is.Not.Null, "Expected image URL payload.");
-        Assert.That(part.ImageContentPart!.ImageUrl, Is.Not.Null, "Expected nested image URL.");
-        return part.ImageContentPart.ImageUrl!.Detail;
-    }
+    private static ImageDetail ExtractImageDetail(ChatMessage message) => ((ImagePart[])message.Content).Single().ImageUrl.Detail;
 }

@@ -10,6 +10,8 @@
     <InvariantGlobalization>false</InvariantGlobalization>
     <AnalysisMode>Recommended</AnalysisMode>
     <ServerGarbageCollection>false</ServerGarbageCollection>
+    <!-- The bot is idle most of the time: instrumented code costs memory and buys no noticeable speed. -->
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="AngleSharp" Version="1.*" />
@@ -35,7 +37,6 @@
     <PackageReference Include="Serilog.Sinks.Console" Version="6.*" />
     <PackageReference Include="System.Runtime.Caching" Version="11.*" />
     <PackageReference Include="Telegram.Bot" Version="22.*" />
-    <PackageReference Include="tryAGI.OpenAI" Version="4.*" />
   </ItemGroup>
   <ItemGroup>
     <None Update="data\*">

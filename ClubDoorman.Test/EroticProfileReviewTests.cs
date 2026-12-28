@@ -11,7 +11,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Telegram.Bot;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
-using tryAGI.OpenAI;
 using Message = Telegram.Bot.Types.Message;
 using User = Telegram.Bot.Types.User;
 
@@ -38,7 +37,7 @@ public sealed class EroticProfileReviewTests
     private ServiceProvider _services = null!;
     private HttpClient _telegramHttp = null!;
     private HttpClient _llmHttp = null!;
-    private OpenAiClient _api = null!;
+    private ChatCompletionClient _api = null!;
     private AiChecks _checks = null!;
     private User _user = null!;
     private ChatFullInfo _profile = null!;
@@ -97,8 +96,7 @@ public sealed class EroticProfileReviewTests
         await _db.OpenAsync();
         _telegramHttp = new HttpClient(new Handler(RespondTelegram));
         _llmHttp = new HttpClient(new Handler(RespondLlm));
-        _api = new OpenAiClient("sk-test", _llmHttp, baseUri: new Uri("https://llm.test/v1"));
-        _api.Options.Retry = new AutoSDKRetryOptions { MaxAttempts = 1 };
+        _api = new ChatCompletionClient(_llmHttp, new Uri("https://llm.test/v1"), "sk-test");
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHybridCache();
@@ -148,7 +146,6 @@ public sealed class EroticProfileReviewTests
     public void TearDown()
     {
         _services.Dispose();
-        _api.Dispose();
         _llmHttp.Dispose();
         _telegramHttp.Dispose();
         _db.Dispose();

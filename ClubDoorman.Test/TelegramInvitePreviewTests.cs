@@ -34,10 +34,10 @@ public class TelegramInvitePreviewTests
         var prompt = AiChecks.RenderProfilePrompt(inputs);
         var (messages, avatar) = await AiChecks.BuildProfileMessages(prompt, fixture.Bot);
         var imageUrls = messages
-            .Where(message => message.IsUser && message.User!.Content.IsValue2)
-            .SelectMany(message => message.User!.Content.Value2!)
-            .Where(part => part.IsImageContentPart)
-            .Select(part => part.ImageContentPart!.ImageUrl.Url)
+            .Select(message => message.Content)
+            .OfType<ImagePart[]>()
+            .SelectMany(parts => parts)
+            .Select(part => part.ImageUrl.Url)
             .ToArray();
 
         using (Assert.EnterMultipleScope())

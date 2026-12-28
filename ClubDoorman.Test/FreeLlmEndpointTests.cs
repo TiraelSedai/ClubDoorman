@@ -1,7 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using tryAGI.OpenAI;
-
 namespace ClubDoorman.Test;
 
 /// <summary>
@@ -17,7 +13,7 @@ public class FreeLlmEndpointTests
         if (settings == null)
             Assert.Ignore("DOORMAN_FREE_LLM_URL is not set");
 
-        using var api = AiChecks.BuildFreeClient(settings!);
+        var api = AiChecks.BuildFreeClient(settings!);
         var prompt = AiChecks.BuildSpamPrompt(
             "ИЩУ 3-4 человек в новую команду! Доход от 200$ в день, обучение бесплатно, пиши в лс +",
             "Чат: Про еду",
@@ -27,15 +23,9 @@ public class FreeLlmEndpointTests
             null
         );
 
-        var response = await api.Chat.CreateChatCompletionAsAsync<AiChecks.SpamProbability>(
-            messages: [prompt.Text.AsUserMessage()],
-            model: settings.Model,
-            strict: true,
-            jsonSerializerOptions: new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } }
-        );
+        var verdict = await api.Complete<AiChecks.SpamProbability>(settings!.Model, [ChatMessage.User(prompt.Text)]);
 
-        Assert.That(response.Value1, Is.Not.Null, "endpoint returned no parsed verdict");
-        TestContext.Out.WriteLine($"{response.Value1!.Probability}: {response.Value1.Reason}");
-        Assert.That(response.Value1.Probability, Is.GreaterThan(0.5));
+        TestContext.Out.WriteLine($"{verdict.Probability}: {verdict.Reason}");
+        Assert.That(verdict.Probability, Is.GreaterThan(0.5));
     }
 }
