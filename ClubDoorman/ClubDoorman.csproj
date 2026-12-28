@@ -10,8 +10,6 @@
     <InvariantGlobalization>false</InvariantGlobalization>
     <AnalysisMode>Recommended</AnalysisMode>
     <ServerGarbageCollection>false</ServerGarbageCollection>
-    <!-- The bot is idle most of the time: instrumented code costs memory and buys no noticeable speed. -->
-    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="AngleSharp" Version="1.*" />
